@@ -1,0 +1,6 @@
+image_width_px: 1920
+image_height_px: 1080
+hfov_deg: 70.0  # ASSUMPTION, replace after calibration
+focal_px: null
+camera_height_m: null
+tilt_deg: null

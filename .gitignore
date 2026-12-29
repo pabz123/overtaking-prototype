@@ -1,0 +1,9 @@
+.venv/
+data/
+__pycache__/
+*.pt
+*.egg-info/
+final year project/
+bus.jpg
+
+

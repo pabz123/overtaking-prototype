@@ -1,0 +1,5 @@
+# Nominal vehicle widths in metres (nominal values, replace with measured widths)
+car: 1.8
+truck: 2.5
+bus: 2.5
+motorcycle: 0.8
