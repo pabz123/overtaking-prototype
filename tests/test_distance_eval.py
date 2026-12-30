@@ -62,47 +62,88 @@ def test_select_main_track_longest_ignores_none_and_tiebreaks_by_conf() -> None:
 
 
 def test_evaluate_clip_synthetic_100_frames_at_40m() -> None:
-    """3. 100 synthetic frames at 40 m (noise_px=0.5): bias, effective width, sigma checks."""
+    """3. 100 frames at 40 m (noise_px=0.5): bias, effective width, nominal/measured, 200-seed sigma."""
     true_distance_m = 40.0
     true_width_m = 1.8
     focal_px = 1371.0
     noise_px = 0.5
-    rng = np.random.default_rng(0)
 
-    rows = []
-    for frame_idx in range(100):
-        w_px = simulate_box_width(
-            distance_m=true_distance_m,
-            real_width_m=true_width_m,
-            focal_px=focal_px,
-            noise_px=noise_px,
-            rng=rng,
-            quantise=False,
-        )
-        rows.append(
+    # Aggregate check across 200 consecutive seeds (0..199)
+    ratios = np.empty(200, dtype=np.float64)
+    first_res: dict | None = None
+    for seed in range(200):
+        rng = np.random.default_rng(seed)
+        rows = [
             {
                 "frame_idx": frame_idx,
                 "track_id": 1,
                 "class_name": "car",
                 "conf": 0.9,
-                "box_width_px": w_px,
+                "box_width_px": simulate_box_width(
+                    distance_m=true_distance_m,
+                    real_width_m=true_width_m,
+                    focal_px=focal_px,
+                    noise_px=noise_px,
+                    rng=rng,
+                    quantise=False,
+                ),
             }
+            for frame_idx in range(100)
+        ]
+        res = evaluate_clip(
+            rows=rows,
+            true_distance_m=true_distance_m,
+            focal_px=focal_px,
+            class_widths={"car": true_width_m},
+            measured_width_m=None,
+            box_sigma_px=noise_px,
         )
+        if seed == 0:
+            first_res = res
+        ratios[seed] = res["std_distance_m"] / res["predicted_sigma_m"]
 
-    res = evaluate_clip(
-        rows=rows,
+    assert first_res is not None
+    assert first_res["detected"] is True
+    assert first_res["n_frames"] == 100
+    assert abs(first_res["bias_m"]) < 0.3
+    assert abs(first_res["effective_width_m"] - true_width_m) / true_width_m <= 0.02
+    assert first_res["std_box_width_px"] > 0.0
+    assert first_res["median_distance_nominal_m"] is None
+    assert first_res["rel_error_nominal"] is None
+
+    # 200-seed aggregate assertion on std_distance_m / predicted_sigma_m
+    median_ratio = float(np.median(ratios))
+    frac_in_band = float(np.mean((ratios >= 0.75) & (ratios <= 1.25)))
+    assert abs(median_ratio - 1.0) <= 0.03, f"median ratio={median_ratio:.4f}"
+    assert frac_in_band >= 0.97, f"fraction in [0.75, 1.25]={frac_in_band:.4f}"
+
+    # Verify nominal vs measured comparison when measured_width_m differs from class width
+    rng_nom = np.random.default_rng(0)
+    measured_w = 2.0
+    measured_rows = [
+        {
+            "frame_idx": i,
+            "track_id": 1,
+            "class_name": "car",
+            "conf": 0.9,
+            "box_width_px": simulate_box_width(
+                true_distance_m, measured_w, focal_px, noise_px=noise_px, rng=rng_nom
+            ),
+        }
+        for i in range(100)
+    ]
+    res_meas = evaluate_clip(
+        rows=measured_rows,
         true_distance_m=true_distance_m,
         focal_px=focal_px,
-        class_widths={"car": true_width_m},
-        measured_width_m=None,
+        class_widths={"car": 1.8},
+        measured_width_m=measured_w,
         box_sigma_px=noise_px,
     )
-
-    assert res["detected"] is True
-    assert res["n_frames"] == 100
-    assert abs(res["bias_m"]) < 0.3
-    assert abs(res["effective_width_m"] - true_width_m) / true_width_m <= 0.02
-    assert abs(res["predicted_sigma_m"] - res["std_distance_m"]) / res["std_distance_m"] <= 0.20
+    assert abs(res_meas["bias_m"]) < 0.3
+    assert res_meas["median_distance_nominal_m"] == pytest.approx(40.0 * (1.8 / 2.0), rel=0.02)
+    assert res_meas["rel_error_nominal"] == pytest.approx(-0.10, abs=0.02)
+    assert res_meas["std_box_width_px"] == pytest.approx(noise_px, rel=0.25)
 
 
 def test_evaluate_clip_empty_or_unknown_class_not_detected() -> None:
@@ -115,9 +156,12 @@ def test_evaluate_clip_empty_or_unknown_class_not_detected() -> None:
         "bias_m",
         "rel_error",
         "median_box_width_px",
+        "std_box_width_px",
         "effective_width_m",
         "width_used_m",
         "predicted_sigma_m",
+        "median_distance_nominal_m",
+        "rel_error_nominal",
     )
 
     res_empty = evaluate_clip([], true_distance_m=30.0, focal_px=1371.0, class_widths=class_widths)
@@ -220,6 +264,8 @@ def test_evaluate_distance_cli_end_to_end(
     assert rc == 0
     captured = capsys.readouterr()
     assert "NOT DETECTED" in captured.out
+    assert "Rel Err nominal (%)" in captured.out
+    assert "Box std (px)" in captured.out
     assert out_csv.exists()
     assert out_png.exists()
     assert out_png.read_bytes().startswith(b"\x89PNG")
@@ -239,7 +285,11 @@ def test_evaluate_distance_cli_end_to_end(
     by_key = {(row["clip_id"], row["tag"]): row for row in summary}
     assert by_key[("c20", "1280")]["detected"] == "True"
     assert float(by_key[("c20", "1280")]["width_used_m"]) == pytest.approx(true_w)
+    assert float(by_key[("c20", "1280")]["std_box_width_px"]) > 0.0
+    assert float(by_key[("c20", "1280")]["median_distance_nominal_m"]) > 0.0
+    assert by_key[("c20", "1280")]["rel_error_nominal"] != ""
     assert float(by_key[("c40", "640")]["width_used_m"]) == pytest.approx(1.8)
+    assert by_key[("c40", "640")]["rel_error_nominal"] == ""
     assert by_key[("c60", "default")]["detected"] == "False"
 
     # Unmatched clips directory exits with error

@@ -93,9 +93,13 @@ def evaluate_clip(
         Evaluation metrics dictionary with keys ``detected``, ``n_frames``,
         ``median_distance_m``, ``mean_distance_m``, ``std_distance_m``,
         ``bias_m``, ``rel_error``, ``median_box_width_px``,
-        ``effective_width_m``, ``width_used_m``, and ``predicted_sigma_m``.
-        When no valid track/estimate is available, ``detected`` is ``False``,
-        ``n_frames`` is ``0``, and all continuous numeric metrics are ``None``.
+        ``std_box_width_px``, ``effective_width_m``, ``width_used_m``,
+        ``predicted_sigma_m``, ``median_distance_nominal_m``, and
+        ``rel_error_nominal``. ``median_distance_nominal_m`` and
+        ``rel_error_nominal`` are populated using the nominal class width when
+        ``measured_width_m`` is provided (otherwise ``None``). When no valid
+        track/estimate is available, ``detected`` is ``False``, ``n_frames``
+        is ``0``, and all continuous numeric metrics are ``None``.
     """
     d_true = require_positive(true_distance_m, "true_distance_m")
     f_px = require_positive(focal_px, "focal_px")
@@ -115,9 +119,12 @@ def evaluate_clip(
         "bias_m": None,
         "rel_error": None,
         "median_box_width_px": None,
+        "std_box_width_px": None,
         "effective_width_m": None,
         "width_used_m": None,
         "predicted_sigma_m": None,
+        "median_distance_nominal_m": None,
+        "rel_error_nominal": None,
     }
 
     main_track = select_main_track(rows)
@@ -145,9 +152,29 @@ def evaluate_clip(
     bias_m = float(median_dist - d_true)
     rel_error = float(bias_m / d_true)
     median_box_w = float(np.median(box_widths))
+    std_box_w = float(np.std(box_widths, ddof=1)) if len(box_widths) > 1 else 0.0
     effective_w = float(median_box_w * d_true / f_px)
     width_used = float(np.median(widths_used))
     pred_sigma = distance_sigma(d_true, sigma_w, width_used, f_px)
+
+    median_dist_nominal: float | None = None
+    rel_error_nominal: float | None = None
+    if meas_w is not None:
+        nominal_enriched = add_distance(
+            main_track,
+            focal_px=f_px,
+            class_widths=class_widths,
+            box_sigma_px=sigma_w,
+            width_override_m=None,
+        )
+        nominal_dists = [
+            float(r["distance_m"])
+            for r in nominal_enriched
+            if r["distance_m"] is not None
+        ]
+        if nominal_dists:
+            median_dist_nominal = float(np.median(nominal_dists))
+            rel_error_nominal = float((median_dist_nominal - d_true) / d_true)
 
     return {
         "detected": True,
@@ -158,7 +185,10 @@ def evaluate_clip(
         "bias_m": bias_m,
         "rel_error": rel_error,
         "median_box_width_px": median_box_w,
+        "std_box_width_px": std_box_w,
         "effective_width_m": effective_w,
         "width_used_m": width_used,
         "predicted_sigma_m": pred_sigma,
+        "median_distance_nominal_m": median_dist_nominal,
+        "rel_error_nominal": rel_error_nominal,
     }

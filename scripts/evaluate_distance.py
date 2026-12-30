@@ -34,9 +34,12 @@ SUMMARY_COLUMNS: tuple[str, ...] = (
     "bias_m",
     "rel_error",
     "median_box_width_px",
+    "std_box_width_px",
     "effective_width_m",
     "width_used_m",
     "predicted_sigma_m",
+    "median_distance_nominal_m",
+    "rel_error_nominal",
     "note",
 )
 
@@ -98,7 +101,8 @@ def _print_summary_table(rows: list[dict[str, Any]]) -> None:
     """Print a readable console table of clip evaluation results."""
     header = (
         f"{'Clip':<20} {'Tag':<10} {'True (m)':>9} {'N':>5} "
-        f"{'Median (m)':>11} {'Rel Err (%)':>12} {'Eff / Used W (m)':>18}"
+        f"{'Median (m)':>11} {'Rel Err (%)':>12} {'Rel Err nominal (%)':>20} "
+        f"{'Box std (px)':>13} {'Eff / Used W (m)':>18}"
     )
     print(header)
     print("-" * len(header))
@@ -112,12 +116,16 @@ def _print_summary_table(rows: list[dict[str, Any]]) -> None:
             n_frames = int(row["n_frames"])
             med_d = float(row["median_distance_m"])
             rel_pct = float(row["rel_error"]) * 100.0
+            rel_nom = row.get("rel_error_nominal")
+            rel_nom_str = f"{float(rel_nom) * 100.0:>+20.2f}" if rel_nom is not None else f"{'--':>20}"
+            box_std = float(row["std_box_width_px"])
             eff_w = float(row["effective_width_m"])
             used_w = float(row["width_used_m"])
             w_str = f"{eff_w:.2f} / {used_w:.2f}"
             print(
                 f"{clip_id:<20} {tag:<10} {true_d:>9.2f} {n_frames:>5d} "
-                f"{med_d:>11.2f} {rel_pct:>+12.2f} {w_str:>18}"
+                f"{med_d:>11.2f} {rel_pct:>+12.2f} {rel_nom_str} "
+                f"{box_std:>13.3f} {w_str:>18}"
             )
 
 
@@ -157,7 +165,17 @@ def _make_evaluation_plot(
     ax_dist.set_xlabel("True distance (m)")
     ax_dist.set_ylabel("Median estimated distance (m)")
     ax_dist.grid(True, alpha=0.3)
-    ax_dist.legend()
+    if not detected_rows:
+        ax_dist.text(
+            0.5,
+            0.5,
+            "No tracked vehicles detected",
+            ha="center",
+            va="center",
+            transform=ax_dist.transAxes,
+        )
+    if ax_dist.get_legend_handles_labels()[0]:
+        ax_dist.legend()
 
     # Panel (b): Relative error (%) vs. true distance with predicted 1-sigma band (box_sigma_px=1.0)
     ax_err.axhline(0.0, linestyle="--", color="black", linewidth=1.0)
@@ -182,6 +200,15 @@ def _make_evaluation_plot(
             alpha=0.22,
             label=f"Predicted +/-1 sigma (1 px, W={ref_width_m:.2f} m)",
         )
+    else:
+        ax_err.text(
+            0.5,
+            0.5,
+            "No tracked vehicles detected",
+            ha="center",
+            va="center",
+            transform=ax_err.transAxes,
+        )
 
     for tag in sorted(by_tag.keys()):
         pts = sorted(by_tag[tag], key=lambda r: float(r["true_distance_m"]))
@@ -193,7 +220,8 @@ def _make_evaluation_plot(
     ax_err.set_xlabel("True distance (m)")
     ax_err.set_ylabel("Relative error (%)")
     ax_err.grid(True, alpha=0.3)
-    ax_err.legend()
+    if ax_err.get_legend_handles_labels()[0]:
+        ax_err.legend()
 
     fig.tight_layout()
     dst = Path(plot_path)
